@@ -1,0 +1,12 @@
+node_modules/
+.next/
+dist-demo/
+data/
+playwright-report/
+test-results/
+.env
+.env.local
+*.db
+*.db-shm
+*.db-wal
+next-env.d.ts

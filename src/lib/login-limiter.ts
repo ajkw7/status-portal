@@ -1,5 +1,9 @@
+import { createHash, randomUUID } from "node:crypto";
+import { desc, eq, gt, lte, or } from "drizzle-orm";
+import { withTransaction } from "@/db/client";
+import { loginAttempts } from "@/db/schema";
+
 const WINDOW_MS = 5 * 60 * 1000;
-const MAX_KEYS = 10_000;
 
 /** Failed attempts allowed within the window. */
 const LIMITS = {
@@ -14,29 +18,27 @@ const LIMITS = {
   client: 30,
 };
 
-// Shared between the separately bundled routes of one server process.
-const globalForLimiter = globalThis as unknown as {
-  __statusPortalLoginAttempts?: Map<string, number[]>;
-};
-
-function attemptMap(): Map<string, number[]> {
-  globalForLimiter.__statusPortalLoginAttempts ??= new Map();
-  return globalForLimiter.__statusPortalLoginAttempts;
-}
-
 export type LoginAttempt =
-  | { allowed: true; succeeded: () => void }
+  | { allowed: true; succeeded: () => Promise<void> }
   | { allowed: false; retryAfterSeconds: number };
+
+/** Whatever was typed as an email, or a client address, need not be readable in the database. */
+function hashKey(key: string): string {
+  return createHash("sha256").update(key).digest("hex");
+}
 
 /**
  * Counts the attempt before the password is checked, so that parallel requests
  * cannot slip through; a successful sign-in takes it back. Refused attempts are
  * not counted: once an attack stops, the wait is at most the window.
+ *
+ * The attempts are in the database, so a restart does not forget them and
+ * several processes count together.
  */
-export function reserveLoginAttempt(
+export async function reserveLoginAttempt(
   who: { email: string; deviceKey: string | null; clientAddress: string | null },
   now = Date.now()
-): LoginAttempt {
+): Promise<LoginAttempt> {
   const { email, deviceKey, clientAddress } = who;
   const rules: [key: string, limit: number][] = deviceKey
     ? [[`device:${deviceKey}`, LIMITS.device]]
@@ -47,19 +49,37 @@ export function reserveLoginAttempt(
           [`account:${email}`, LIMITS.accountFromAllClients],
         ]
       : [[`account:${email}`, LIMITS.account]];
+  const attemptId = randomUUID();
 
-  const attempts = attemptMap();
-  const recent = rules.map(([key]) =>
-    (attempts.get(key) ?? []).filter((time) => time > now - WINDOW_MS)
-  );
-
-  let blockedUntil = 0;
-  rules.forEach(([, limit], i) => {
-    const times = recent[i] ?? [];
-    const oldestCounting = times.at(-limit);
-    if (oldestCounting !== undefined) {
-      blockedUntil = Math.max(blockedUntil, oldestCounting + WINDOW_MS);
+  const blockedUntil = await withTransaction(async (tx) => {
+    // Times far in the future are from before the clock was set back.
+    await tx
+      .delete(loginAttempts)
+      .where(
+        or(
+          lte(loginAttempts.attemptedAt, now - WINDOW_MS),
+          gt(loginAttempts.attemptedAt, now + WINDOW_MS)
+        )
+      );
+    let blocked = 0;
+    for (const [key, limit] of rules) {
+      const rows = await tx
+        .select({ time: loginAttempts.attemptedAt })
+        .from(loginAttempts)
+        .where(eq(loginAttempts.keyHash, hashKey(key)))
+        .orderBy(desc(loginAttempts.attemptedAt))
+        .limit(1)
+        .offset(limit - 1);
+      if (rows[0]) {
+        blocked = Math.max(blocked, rows[0].time + WINDOW_MS);
+      }
     }
+    if (blocked === 0) {
+      await tx.insert(loginAttempts).values(
+        rules.map(([key]) => ({ attemptId, keyHash: hashKey(key), attemptedAt: now }))
+      );
+    }
+    return blocked;
   });
   if (blockedUntil > 0) {
     return {
@@ -68,26 +88,12 @@ export function reserveLoginAttempt(
     };
   }
 
-  rules.forEach(([key], i) => {
-    // Re-inserting keeps the map ordered by last use for the eviction below.
-    attempts.delete(key);
-    attempts.set(key, [...(recent[i] ?? []), now]);
-  });
-  for (const key of attempts.keys()) {
-    if (attempts.size <= MAX_KEYS) break;
-    attempts.delete(key);
-  }
-
   return {
     allowed: true,
-    succeeded: () => {
-      for (const [key] of rules) {
-        const times = attempts.get(key);
-        const index = times?.lastIndexOf(now) ?? -1;
-        if (times && index >= 0) {
-          times.splice(index, 1);
-        }
-      }
+    succeeded: async () => {
+      await withTransaction((tx) =>
+        tx.delete(loginAttempts).where(eq(loginAttempts.attemptId, attemptId))
+      );
     },
   };
 }

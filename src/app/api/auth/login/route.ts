@@ -35,7 +35,7 @@ export async function POST(request: Request) {
   const normalizedEmail = parsed.data.email.toLowerCase();
   const deviceToken = (await cookies()).get(DEVICE_COOKIE_NAME)?.value;
   const deviceKey = await knownDeviceKey(normalizedEmail, deviceToken);
-  const attempt = reserveLoginAttempt({
+  const attempt = await reserveLoginAttempt({
     email: normalizedEmail,
     deviceKey,
     clientAddress: getClientAddress(request.headers),
@@ -67,7 +67,7 @@ export async function POST(request: Request) {
     );
   }
 
-  attempt.succeeded();
+  await attempt.succeeded();
   const { rawToken, expiresAt } = await createSession(user.id);
   const response = NextResponse.json({
     user: {

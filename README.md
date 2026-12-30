@@ -74,7 +74,7 @@ Set these in the environment or in `.env`. The server, `db:seed` and `user:set` 
 | `TRUSTED_PROXY_HOPS` | `0` | Number of your own reverse proxies that append to `X-Forwarded-For`. Needed to limit login attempts per client address. |
 | `ALLOW_DEMO_SEED` | `false` | Lets `db:seed` add the demo data and accounts anywhere. |
 
-Failed logins are limited to 10 in 5 minutes per account. With `TRUSTED_PROXY_HOPS` set, the limits are 10 per account and client address, 50 per account and 30 per client address. A browser that has signed in to an account before has its own allowance, so somebody guessing passwords cannot lock its owner out. The counters are kept in memory and start over when the server restarts.
+Failed logins are limited to 10 in 5 minutes per account. With `TRUSTED_PROXY_HOPS` set, the limits are 10 per account and client address, 50 per account and 30 per client address. A browser that has signed in to an account before has its own allowance, so somebody guessing passwords cannot lock its owner out. The counters are kept in the database, so a restart does not reset them. Accounts and addresses are only stored there as hashes, and entries older than 5 minutes are deleted at the next login attempt.
 
 ## How Status and Uptime Are Calculated
 

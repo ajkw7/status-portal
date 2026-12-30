@@ -94,6 +94,15 @@ const SCHEMA_STATEMENTS = [
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     created_at INTEGER NOT NULL
   )`,
+  // Failed sign-ins of the last minutes. The keys are hashed, see login-limiter.ts.
+  `CREATE TABLE IF NOT EXISTS login_attempts (
+    attempt_id TEXT NOT NULL,
+    key_hash TEXT NOT NULL,
+    attempted_at INTEGER NOT NULL,
+    PRIMARY KEY (attempt_id, key_hash)
+  )`,
+  `CREATE INDEX IF NOT EXISTS login_attempts_key_idx ON login_attempts(key_hash, attempted_at)`,
+  `CREATE INDEX IF NOT EXISTS login_attempts_time_idx ON login_attempts(attempted_at)`,
   // One row per component status change; the public uptime history is derived
   // from it. Filled by triggers so that no writer can forget to record a change.
   `CREATE TABLE IF NOT EXISTS component_status_events (

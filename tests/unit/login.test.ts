@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as login } from "@/app/api/auth/login/route";
+import { closeDb, getDb } from "@/db/client";
+import { loginAttempts } from "@/db/schema";
 import { buildSessionCookieOptions, hashPassword } from "@/lib/auth";
 import { getClientAddress, reserveLoginAttempt } from "@/lib/login-limiter";
 import * as password from "@/lib/password";
@@ -20,7 +22,6 @@ let database: ReturnType<typeof useTemporaryDatabase>;
 beforeEach(async () => {
   jar.clear();
   vi.clearAllMocks();
-  (globalThis as Record<string, unknown>).__statusPortalLoginAttempts = undefined;
   database = useTemporaryDatabase();
   await addTestUser(await hashPassword(PASSWORD));
 });
@@ -70,6 +71,15 @@ describe("login", () => {
     expect((await attempt(TEST_USER.email, "wrong")).status).toBe(429);
   });
 
+  it("remembers failed attempts across a restart, but not what was typed", async () => {
+    for (let i = 0; i < 10; i += 1) await attempt(TEST_USER.email, "wrong");
+    closeDb();
+    expect((await attempt(TEST_USER.email, PASSWORD)).status).toBe(429);
+    const rows = await (await getDb()).select().from(loginAttempts);
+    expect(rows).toHaveLength(10);
+    expect(JSON.stringify(rows)).not.toContain(TEST_USER.email);
+  });
+
   it("does not count successful sign-ins", async () => {
     for (let i = 0; i < 12; i += 1) {
       expect((await attempt(TEST_USER.email, PASSWORD)).status).toBe(200);
@@ -95,20 +105,29 @@ describe("login limits per client", () => {
     clientAddress,
     deviceKey: null,
   });
+  const allowed = async (...args: Parameters<typeof reserveLoginAttempt>) =>
+    (await reserveLoginAttempt(...args)).allowed;
 
-  it("limits one client over many accounts", () => {
+  it("limits one client over many accounts", async () => {
     for (let i = 0; i < 30; i += 1) {
-      expect(reserveLoginAttempt(who(`a${i}@x.test`, "1.1.1.1"), 1000).allowed).toBe(true);
+      expect(await allowed(who(`a${i}@x.test`, "1.1.1.1"), 1000)).toBe(true);
     }
-    expect(reserveLoginAttempt(who("b@x.test", "1.1.1.1"), 1000).allowed).toBe(false);
-    expect(reserveLoginAttempt(who("b@x.test", "2.2.2.2"), 1000).allowed).toBe(true);
+    expect(await allowed(who("b@x.test", "1.1.1.1"), 1000)).toBe(false);
+    expect(await allowed(who("b@x.test", "2.2.2.2"), 1000)).toBe(true);
   });
 
-  it("does not block an account for others, and forgets after five minutes", () => {
-    for (let i = 0; i < 20; i += 1) reserveLoginAttempt(who("a@x.test", "1.1.1.1"), 1000);
-    expect(reserveLoginAttempt(who("a@x.test", "1.1.1.1"), 2000).allowed).toBe(false);
-    expect(reserveLoginAttempt(who("a@x.test", "2.2.2.2"), 2000).allowed).toBe(true);
-    expect(reserveLoginAttempt(who("a@x.test", "1.1.1.1"), 302_000).allowed).toBe(true);
+  it("does not block an account for others, and forgets after five minutes", async () => {
+    for (let i = 0; i < 20; i += 1) await allowed(who("a@x.test", "1.1.1.1"), 1000);
+    expect(await allowed(who("a@x.test", "1.1.1.1"), 2000)).toBe(false);
+    expect(await allowed(who("a@x.test", "2.2.2.2"), 2000)).toBe(true);
+    expect(await allowed(who("a@x.test", "1.1.1.1"), 302_000)).toBe(true);
+  });
+
+  it("ignores attempts from before the clock was set back", async () => {
+    const later = 10_000_000;
+    for (let i = 0; i < 10; i += 1) await allowed(who("a@x.test", null), later);
+    expect(await allowed(who("a@x.test", null), later)).toBe(false);
+    expect(await allowed(who("a@x.test", null), 1000)).toBe(true);
   });
 
   it("trusts X-Forwarded-For only as configured", () => {

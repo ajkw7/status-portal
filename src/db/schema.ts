@@ -182,3 +182,17 @@ export const auditLogs = sqliteTable("audit_logs", {
   detailsJson: text("details_json").notNull(),
   createdAt: integer("created_at").notNull(),
 });
+
+export const loginAttempts = sqliteTable(
+  "login_attempts",
+  {
+    attemptId: text("attempt_id").notNull(),
+    keyHash: text("key_hash").notNull(),
+    attemptedAt: integer("attempted_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.attemptId, table.keyHash] }),
+    index("login_attempts_key_idx").on(table.keyHash, table.attemptedAt),
+    index("login_attempts_time_idx").on(table.attemptedAt),
+  ]
+);
